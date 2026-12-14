@@ -298,17 +298,21 @@ namespace YoutubeApi.Web.Pages
                 return;
             _isBusy = true;
             var file = e.File;
+            _file = null!;
             string trustedFileName = null!;
             try
             {
                 trustedFileName = Path.GetRandomFileName();
-                var path = Path.Combine("wwwroot",
-                    "files",
-                    trustedFileName);
+                var directory = Path.Combine("wwwroot", "files");
+                Directory.CreateDirectory(directory);
+                var path = Path.Combine(directory, trustedFileName);
 
-                await using FileStream fs = new(path, FileMode.Create);
-                await file.OpenReadStream((1024 * 10) * 1024).CopyToAsync(fs);
+                await using (FileStream fs = new(path, FileMode.Create))
+                {
+                    await file.OpenReadStream((1024 * 10) * 1024).CopyToAsync(fs);
+                }
                 _file = path;
+                _userMessage = new MarkupString($"{file.Name} uploaded. Select the column and click \"Import Videos\".");
             }
             catch (Exception ex)
             {
@@ -321,19 +325,51 @@ namespace YoutubeApi.Web.Pages
 
         private async Task ImportVideosFromFile()
         {
-            var list = GetVideoIdsFromFile(_file, _selectedColumn.ToString());
-            var videos = list.Select(id => new Video
+            if (_isBusy)
+                return;
+            if (string.IsNullOrEmpty(_file))
             {
-                PublicId = id,
-                UserId = UserId
-            }).ToList();
+                _userMessage = new MarkupString("Please upload an Excel file (.xlsx) first.");
+                return;
+            }
 
-            await ImportVideosUseCase.ExecuteAsync(videos);
-
-            _userMessage = new MarkupString($"File uploaded. {list.Length} videos found.");
+            _isBusy = true;
             await InvokeAsync(StateHasChanged);
+            try
+            {
+                var list = GetVideoIdsFromFile(_file, _selectedColumn.ToString());
+                if (list.Length == 0)
+                {
+                    _userMessage = new MarkupString($"No video IDs found in column {_selectedColumn} (row 1 is treated as the header).");
+                    return;
+                }
 
-            VideoList = await GetVideosByUserIdUseCase.ExecuteAsync(UserId);
+                var videos = list.Select(id => new Video
+                {
+                    PublicId = id,
+                    UserId = UserId
+                }).ToList();
+
+                await ImportVideosUseCase.ExecuteAsync(videos);
+
+                _userMessage = new MarkupString($"File imported. {list.Length} videos found.");
+                VideoList = await GetVideosByUserIdUseCase.ExecuteAsync(UserId);
+            }
+            catch (InvalidDataException ex)
+            {
+                Log.Warning(ex, "Uploaded file is not a valid xlsx file");
+                _userMessage = new MarkupString("The uploaded file is not a valid Excel file (.xlsx).");
+            }
+            catch (Exception ex)
+            {
+                Log.Error(ex, "Fehler beim Import der Videos");
+                _userMessage = new MarkupString("Import failed. Please check the file and try again.");
+            }
+            finally
+            {
+                _isBusy = false;
+                await InvokeAsync(StateHasChanged);
+            }
         }
 
         public string[] GetVideoIdsFromFile(string path, string column)
