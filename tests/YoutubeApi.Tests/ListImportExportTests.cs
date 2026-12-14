@@ -63,6 +63,89 @@ public class ListImportExportTests : IDisposable
         Assert.Equal(new[] { "vid1", "vid2" }, values);
     }
 
+    private string CreateExcelFile(Action<ExcelWorksheet> fill)
+    {
+        var path = Path.Combine(_tempDir, $"{Guid.NewGuid()}.xlsx");
+        using var package = new ExcelPackage();
+        fill(package.Workbook.Worksheets.Add("Sheet1"));
+        package.SaveAs(new FileInfo(path));
+        return path;
+    }
+
+    [Fact]
+    public void GetColumnValuesFromExcelFile_HeaderOnly_ReturnsEmpty()
+    {
+        var path = CreateExcelFile(ws => ws.Cells["A1"].Value = "VideoId");
+
+        Assert.Empty(ListImportHelper.GetColumnValuesFromExcelFileIgnoreFormularErrors(path, "A"));
+    }
+
+    [Fact]
+    public void GetColumnValuesFromExcelFile_EmptySheet_ReturnsEmpty()
+    {
+        var path = CreateExcelFile(_ => { });
+
+        Assert.Empty(ListImportHelper.GetColumnValuesFromExcelFileIgnoreFormularErrors(path, "A"));
+    }
+
+    [Fact]
+    public void GetColumnValuesFromExcelFile_SkipsBlankCellsAndOtherColumnsRows()
+    {
+        var path = CreateExcelFile(ws =>
+        {
+            ws.Cells["A1"].Value = "VideoId";
+            ws.Cells["A2"].Value = "vid1";
+            ws.Cells["A4"].Value = "vid3";
+            ws.Cells["B1"].Value = "Note";
+            ws.Cells["B8"].Value = "longer column";
+        });
+
+        var values = ListImportHelper.GetColumnValuesFromExcelFileIgnoreFormularErrors(path, "A");
+
+        Assert.Equal(new[] { "vid1", "vid3" }, values);
+    }
+
+    [Fact]
+    public void GetColumnValuesFromExcelFile_TrimsAndRemovesDuplicates()
+    {
+        var path = CreateExcelFile(ws =>
+        {
+            ws.Cells["A1"].Value = "VideoId";
+            ws.Cells["A2"].Value = " vid1 ";
+            ws.Cells["A3"].Value = "vid2";
+            ws.Cells["A4"].Value = "vid1";
+            ws.Cells["A5"].Value = "   ";
+        });
+
+        var values = ListImportHelper.GetColumnValuesFromExcelFileIgnoreFormularErrors(path, "A");
+
+        Assert.Equal(new[] { "vid1", "vid2" }, values);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    public void GetColumnValuesFromExcelFile_NoPath_ThrowsArgumentException(string? path)
+    {
+        Assert.Throws<ArgumentException>(() => ListImportHelper.GetColumnValuesFromExcelFileIgnoreFormularErrors(path!, "A"));
+    }
+
+    [Fact]
+    public void GetColumnValuesFromExcelFile_MissingFile_Throws()
+    {
+        Assert.Throws<FileNotFoundException>(() =>
+            ListImportHelper.GetColumnValuesFromExcelFileIgnoreFormularErrors(Path.Combine(_tempDir, "missing.xlsx"), "A"));
+    }
+
+    [Fact]
+    public void GetColumnValuesFromExcelFile_NotAnXlsxFile_ThrowsInvalidDataException()
+    {
+        var path = Path.Combine(_tempDir, "fake.xlsx");
+        File.WriteAllText(path, "id1,id2,id3");
+
+        Assert.Throws<InvalidDataException>(() => ListImportHelper.GetColumnValuesFromExcelFileIgnoreFormularErrors(path, "A"));
+    }
+
     [Fact]
     public async Task ExportToExcel_WritesHeaderAndRows()
     {
